@@ -48,7 +48,7 @@ class MainActivity : AppCompatActivity() {
 
         val searchInput = EditText(this).apply {
             hint = "输入漫画名称或编号"
-            singleLine = true
+            setSingleLine(true)
         }
         root.addView(searchInput, matchWrap())
 
