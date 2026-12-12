@@ -8,6 +8,7 @@ import android.util.Base64
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.FormBody
+import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -378,7 +379,7 @@ class JmApi(private val sessionStore: SessionStore) {
 
     private fun decryptResponse(data: String, timestamp: Long): String {
         val encrypted = Base64.decode(data, Base64.DEFAULT)
-        val key = md5("$timestamp185Hcomic3PAPP7R").toByteArray(Charsets.UTF_8)
+        val key = md5("${timestamp}185Hcomic3PAPP7R").toByteArray(Charsets.UTF_8)
         val cipher = Cipher.getInstance("AES/ECB/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"))
         val plain = cipher.doFinal(encrypted)
