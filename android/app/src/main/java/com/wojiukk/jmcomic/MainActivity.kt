@@ -1,5 +1,6 @@
 package com.wojiukk.jmcomic
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.view.Gravity
@@ -9,6 +10,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
@@ -38,6 +40,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chapterAdapter: ChapterAdapter
     private lateinit var readerAdapter: ReaderAdapter
     private lateinit var readerList: RecyclerView
+    private lateinit var contentList: RecyclerView
     private var currentDetails: ComicDetails? = null
     private var currentChapterIndex = -1
 
@@ -55,16 +58,42 @@ class MainActivity : AppCompatActivity() {
         currentDetails = null
         root = pageRoot()
         root.addView(title("JMComic 精简客户端"))
-        root.addView(label("个人使用 · 登录后搜索、阅读并缓存章节"))
+        val session = sessionStore.load()
+        val accountRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val accountButton = actionButton(
+            if (session.isLoggedIn) "账号：${session.username}" else "未登录 · 点此登录"
+        ) {}
+        accountButton.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        accountRow.addView(accountButton, LinearLayout.LayoutParams(0, dp(44), 1f))
+        accountButton.setOnClickListener {
+            if (session.isLoggedIn) {
+                PopupMenu(this, accountButton).apply {
+                    menu.add("退出登录").setOnMenuItemClickListener {
+                        api.clearSession()
+                        showHome()
+                        true
+                    }
+                    show()
+                }
+            } else {
+                loginPanel.visibility =
+                    if (loginPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            }
+        }
+        root.addView(accountRow)
 
-        val form = LinearLayout(this).apply {
+        loginPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(8))
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            visibility = View.GONE
         }
         val username = EditText(this).apply {
             hint = "JMComic 账号"
             setSingleLine(true)
-            setText(sessionStore.load().username)
+            setText(session.username)
             inputType = android.text.InputType.TYPE_CLASS_TEXT or
                 android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
         }
@@ -74,15 +103,13 @@ class MainActivity : AppCompatActivity() {
             inputType = android.text.InputType.TYPE_CLASS_TEXT or
                 android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
-        form.addView(username, matchWrap())
-        form.addView(password, matchWrap())
-        val authActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        authActions.addView(actionButton("登录") {
+        loginPanel.addView(username, matchWrap())
+        loginPanel.addView(password, matchWrap())
+        loginPanel.addView(actionButton("登录") {
             setStatus("正在登录…")
             lifecycleScope.launch {
                 try {
                     val session = api.login(username.text.toString().trim(), password.text.toString())
-                    setStatus("已登录：${session.username}")
                     showHome()
                 } catch (error: CancellationException) {
                     throw error
@@ -90,23 +117,12 @@ class MainActivity : AppCompatActivity() {
                     setStatus(error.message ?: "登录失败")
                 }
             }
-        }, weightedWrap())
-        authActions.addView(actionButton("退出登录") {
-            api.clearSession()
-            password.text.clear()
-            setStatus("已退出登录")
-            showHome()
-        }, weightedWrap())
-        form.addView(authActions, matchWrap())
-        val loggedIn = sessionStore.load().isLoggedIn
-        form.addView(
-            label(if (loggedIn) "登录状态：${sessionStore.load().username}" else "登录状态：未登录")
-        )
-        root.addView(form, matchWrap())
+        }, matchWrap())
+        root.addView(loginPanel, matchWrap())
 
         val searchBox = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(16), dp(4), dp(16), dp(4))
+            setPadding(0, dp(4), 0, dp(4))
         }
         val keyword = EditText(this).apply {
             hint = "漫画名称或 JM 编号"
@@ -125,24 +141,45 @@ class MainActivity : AppCompatActivity() {
             }
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(52)))
         root.addView(searchBox)
-        root.addView(actionButton("打开最近缓存章节") { openRecentCache() }, matchWrap())
+        root.addView(actionButton("打开最近缓存章节") { openRecentCache() }, compactWrap())
 
         status = label("")
-        status.setPadding(dp(16), dp(8), dp(16), dp(8))
+        status.setPadding(dp(8), dp(2), dp(8), dp(2))
+        status.visibility = View.GONE
         root.addView(status)
 
-        resultAdapter = ComicResultAdapter { comic -> openDetails(comic.id) }
-        val results = RecyclerView(this).apply {
+        resultAdapter = ComicResultAdapter(imageLoader) { comic -> openDetails(comic.id) }
+        browseAdapter = BrowseAdapter(imageLoader) { comic -> openDetails(comic.id) }
+        contentList = RecyclerView(this).apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
-            adapter = resultAdapter
+            adapter = browseAdapter
             setHasFixedSize(false)
         }
-        root.addView(results, LinearLayout.LayoutParams(
+        root.addView(contentList, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             0,
             1f
         ))
         setContentView(root)
+        loadBrowse()
+    }
+
+    private lateinit var loginPanel: LinearLayout
+    private lateinit var browseAdapter: BrowseAdapter
+
+    private fun loadBrowse() {
+        setStatus("正在加载推荐…")
+        lifecycleScope.launch {
+            try {
+                val sections = api.browse()
+                browseAdapter.submit(sections)
+                setStatus(if (sections.isEmpty()) "暂无推荐内容" else "")
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                setStatus(error.message ?: "推荐内容加载失败")
+            }
+        }
     }
 
     private fun search(query: String) {
@@ -156,6 +193,7 @@ class MainActivity : AppCompatActivity() {
         }
         setStatus("正在搜索…")
         resultAdapter.submit(emptyList())
+        contentList.adapter = resultAdapter
         lifecycleScope.launch {
             try {
                 val comics = api.search(query)
@@ -212,6 +250,7 @@ class MainActivity : AppCompatActivity() {
             1f
         ))
         status = label("")
+        status.visibility = View.GONE
         root.addView(status)
         setContentView(root)
     }
@@ -234,41 +273,36 @@ class MainActivity : AppCompatActivity() {
 
     private fun showReader(content: ChapterContent, pages: List<ReaderPage>, cached: Boolean) {
         root = pageRoot()
-        root.addView(actionButton("返回详情") {
+        val toolbar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        toolbar.addView(actionButton("‹ 返回") {
             currentDetails?.let(::showDetails) ?: showHome()
-        }, matchWrap())
-        root.addView(title(content.comicTitle))
-        root.addView(label("${content.chapterTitle} · ${pages.size} 页${if (cached) " · 离线缓存" else ""}"))
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)))
+        val chapterLabel = TextView(this).apply {
+            text = "${content.comicTitle} · ${content.chapterTitle}"
+            textSize = 14f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), 0, dp(6), 0)
+        }
+        toolbar.addView(chapterLabel, LinearLayout.LayoutParams(0, dp(44), 1f))
+        val more = actionButton("⋮") {}
+        more.minWidth = dp(44)
+        toolbar.addView(more, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)))
+        root.addView(toolbar)
 
-        val chapterControls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        chapterControls.addView(actionButton("上一章") { openAdjacentChapter(-1) }, weightedWrap())
-        chapterControls.addView(actionButton("下一章") { openAdjacentChapter(1) }, weightedWrap())
-        root.addView(chapterControls)
-        val pageControls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        pageControls.addView(actionButton("上一页") { scrollPage(-1) }, weightedWrap())
-        pageControls.addView(actionButton("下一页") { scrollPage(1) }, weightedWrap())
-        root.addView(pageControls)
-
-        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        actions.addView(
-            actionButton(if (cached) "已缓存本章" else "缓存本章") {
-                if (cached) setStatus("本章已保存在应用私有缓存中")
-                else cacheChapter(content)
-            },
-            weightedWrap()
-        )
-        actions.addView(actionButton("重试加载") {
-            val details = currentDetails
-            val chapter = details?.chapters?.getOrNull(currentChapterIndex)
-            if (chapter != null) openChapter(chapter) else openCached(content, pages)
-        }, weightedWrap())
-        root.addView(actions)
         status = label("")
+        status.visibility = View.GONE
         root.addView(status)
 
-        readerAdapter = ReaderAdapter(imageLoader) { position ->
-            readerAdapter.reload(position)
-        }
+        readerAdapter = ReaderAdapter(
+            imageLoader = imageLoader,
+            onRetry = { position -> readerAdapter.reload(position) },
+            onImageClick = { view -> showReaderMenu(view, content, pages, cached) }
+        )
         readerAdapter.submit(pages, content)
         readerList = RecyclerView(this).apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
@@ -281,6 +315,54 @@ class MainActivity : AppCompatActivity() {
             1f
         ))
         setContentView(root)
+        more.setOnClickListener { showReaderMenu(more, content, pages, cached) }
+    }
+
+    private fun showReaderMenu(
+        anchor: View,
+        content: ChapterContent,
+        pages: List<ReaderPage>,
+        cached: Boolean
+    ) {
+        val chapters = currentDetails?.chapters.orEmpty()
+        val canChangeChapter = currentChapterIndex in chapters.indices
+        PopupMenu(this, anchor).apply {
+            menu.add("上一页").setOnMenuItemClickListener {
+                scrollPage(-1)
+                true
+            }
+            menu.add("下一页").setOnMenuItemClickListener {
+                scrollPage(1)
+                true
+            }
+            menu.add("上一章").apply {
+                isEnabled = canChangeChapter && currentChapterIndex > 0
+                setOnMenuItemClickListener {
+                    openAdjacentChapter(-1)
+                    true
+                }
+            }
+            menu.add("下一章").apply {
+                isEnabled = canChangeChapter && currentChapterIndex < chapters.lastIndex
+                setOnMenuItemClickListener {
+                    openAdjacentChapter(1)
+                    true
+                }
+            }
+            menu.add(if (cached) "本章已缓存" else "缓存本章").apply {
+                isEnabled = !cached
+                setOnMenuItemClickListener {
+                    cacheChapter(content)
+                    true
+                }
+            }
+            menu.add("重新加载本章").setOnMenuItemClickListener {
+                val chapter = currentDetails?.chapters?.getOrNull(currentChapterIndex)
+                if (chapter != null) openChapter(chapter) else openCached(content, pages)
+                true
+            }
+            show()
+        }
     }
 
     private fun openAdjacentChapter(delta: Int) {
@@ -397,7 +479,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setStatus(message: String) {
-        if (::status.isInitialized) status.text = message
+        if (::status.isInitialized) {
+            status.text = message
+            status.visibility = if (message.isBlank()) View.GONE else View.VISIBLE
+        }
     }
 
     private fun pageRoot(): LinearLayout = LinearLayout(this).apply {
@@ -432,14 +517,18 @@ class MainActivity : AppCompatActivity() {
             ViewGroup.LayoutParams.WRAP_CONTENT
         )
 
-    private fun weightedWrap(): LinearLayout.LayoutParams =
-        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+    private fun compactWrap(): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            dp(40)
+        )
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private data class ReaderPage(val url: String? = null, val file: File? = null, val filename: String)
 
     private class ComicResultAdapter(
+        private val imageLoader: ImageLoader,
         private val onClick: (ComicResult) -> Unit
     ) : RecyclerView.Adapter<ComicResultAdapter.Holder>() {
         private var items = emptyList<ComicResult>()
@@ -450,23 +539,154 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
-            val text = TextView(parent.context).apply {
-                textSize = 16f
-                setTextColor(0xff202124.toInt())
-                setPadding(20, 20, 20, 20)
+            val context = parent.context
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(context.dp(8), context.dp(6), context.dp(8), context.dp(6))
             }
-            return Holder(text)
+            val cover = ImageView(context).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = android.graphics.drawable.ColorDrawable(0xffeeeeee.toInt())
+                layoutParams = LinearLayout.LayoutParams(context.dp(88), context.dp(124))
+            }
+            val details = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(context.dp(12), 0, context.dp(8), 0)
+            }
+            val title = TextView(context).apply {
+                textSize = 16f
+                maxLines = 3
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setTextColor(0xff202124.toInt())
+            }
+            val author = TextView(context).apply {
+                textSize = 13f
+                maxLines = 2
+                setTextColor(0xff666666.toInt())
+                setPadding(0, context.dp(6), 0, 0)
+            }
+            details.addView(title)
+            details.addView(author)
+            row.addView(cover)
+            row.addView(details, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+            return Holder(row, cover, title, author)
         }
 
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val item = items[position]
-            (holder.itemView as TextView).text =
-                "${item.title}\nJM${item.id} · ${item.author.ifBlank { "作者未知" }}"
+            holder.title.text = item.title
+            holder.author.text = "JM${item.id} · ${item.author.ifBlank { "作者未知" }}"
+            bindCover(imageLoader, holder.cover, item)
             holder.itemView.setOnClickListener { onClick(item) }
         }
 
         override fun getItemCount(): Int = items.size
-        class Holder(view: View) : RecyclerView.ViewHolder(view)
+        class Holder(
+            view: View,
+            val cover: ImageView,
+            val title: TextView,
+            val author: TextView
+        ) : RecyclerView.ViewHolder(view)
+    }
+
+    private class BrowseAdapter(
+        private val imageLoader: ImageLoader,
+        private val onClick: (ComicResult) -> Unit
+    ) : RecyclerView.Adapter<BrowseAdapter.Holder>() {
+        private var items = emptyList<BrowseSection>()
+
+        fun submit(values: List<BrowseSection>) {
+            items = values
+            notifyDataSetChanged()
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+            val context = parent.context
+            val column = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, context.dp(6), 0, context.dp(8))
+            }
+            val heading = TextView(context).apply {
+                textSize = 17f
+                setTextColor(0xff202124.toInt())
+                setPadding(context.dp(8), context.dp(8), context.dp(8), context.dp(6))
+            }
+            val list = RecyclerView(context).apply {
+                layoutManager = LinearLayoutManager(context, RecyclerView.HORIZONTAL, false)
+                overScrollMode = View.OVER_SCROLL_NEVER
+            }
+            column.addView(heading)
+            column.addView(list, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                context.dp(208)
+            ))
+            return Holder(column, heading, list)
+        }
+
+        override fun onBindViewHolder(holder: Holder, position: Int) {
+            val section = items[position]
+            holder.heading.text = section.title
+            val adapter = (holder.list.adapter as? ComicCardAdapter)
+                ?: ComicCardAdapter(imageLoader, onClick).also { holder.list.adapter = it }
+            adapter.submit(section.comics)
+        }
+
+        override fun getItemCount(): Int = items.size
+
+        class Holder(view: View, val heading: TextView, val list: RecyclerView) :
+            RecyclerView.ViewHolder(view)
+    }
+
+    private class ComicCardAdapter(
+        private val imageLoader: ImageLoader,
+        private val onClick: (ComicResult) -> Unit
+    ) : RecyclerView.Adapter<ComicCardAdapter.Holder>() {
+        private var items = emptyList<ComicResult>()
+
+        fun submit(values: List<ComicResult>) {
+            items = values
+            notifyDataSetChanged()
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+            val context = parent.context
+            val card = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(context.dp(4), 0, context.dp(4), 0)
+                layoutParams = RecyclerView.LayoutParams(context.dp(116), ViewGroup.LayoutParams.MATCH_PARENT)
+            }
+            val cover = ImageView(context).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = android.graphics.drawable.ColorDrawable(0xffeeeeee.toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    context.dp(150)
+                )
+            }
+            val title = TextView(context).apply {
+                textSize = 12f
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setTextColor(0xff303030.toInt())
+                setPadding(0, context.dp(4), 0, 0)
+            }
+            card.addView(cover)
+            card.addView(title)
+            return Holder(card, cover, title)
+        }
+
+        override fun onBindViewHolder(holder: Holder, position: Int) {
+            val comic = items[position]
+            holder.title.text = comic.title
+            bindCover(imageLoader, holder.cover, comic)
+            holder.itemView.setOnClickListener { onClick(comic) }
+        }
+
+        override fun getItemCount(): Int = items.size
+        class Holder(view: View, val cover: ImageView, val title: TextView) :
+            RecyclerView.ViewHolder(view)
     }
 
     private class ChapterAdapter(
@@ -497,7 +717,8 @@ class MainActivity : AppCompatActivity() {
 
     private class ReaderAdapter(
         private val imageLoader: ImageLoader,
-        private val onRetry: (Int) -> Unit
+        private val onRetry: (Int) -> Unit,
+        private val onImageClick: (View) -> Unit
     ) : RecyclerView.Adapter<ReaderAdapter.Holder>() {
         private var pages = emptyList<ReaderPage>()
         private var content: ChapterContent? = null
@@ -543,6 +764,7 @@ class MainActivity : AppCompatActivity() {
             val chapter = content ?: return
             holder.error.visibility = View.GONE
             holder.error.setOnClickListener { onRetry(position) }
+            holder.image.setOnClickListener { onImageClick(it) }
             val data: Any = page.file ?: page.url ?: return
             val request = ImageRequest.Builder(holder.image.context)
                 .data(data)
@@ -576,3 +798,19 @@ class MainActivity : AppCompatActivity() {
             unscrambleBitmap(input, episodeId, scrambleId, filename)
     }
 }
+
+    private fun bindCover(imageLoader: ImageLoader, image: ImageView, comic: ComicResult) {
+        image.setImageDrawable(null)
+        image.contentDescription = comic.title
+        imageLoader.enqueue(
+            ImageRequest.Builder(image.context)
+                .data(comic.coverUrl)
+                .size(240, 320)
+                .crossfade(true)
+                .target(image)
+                .build()
+        )
+    }
+
+    private fun Context.dp(value: Int): Int =
+        (value * resources.displayMetrics.density).toInt()

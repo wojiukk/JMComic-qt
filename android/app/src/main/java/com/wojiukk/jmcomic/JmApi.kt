@@ -27,7 +27,13 @@ import kotlinx.coroutines.withContext
 data class ComicResult(
     val id: String,
     val title: String,
-    val author: String
+    val author: String,
+    val coverUrl: String
+)
+
+data class BrowseSection(
+    val title: String,
+    val comics: List<ComicResult>
 )
 
 data class Chapter(
@@ -119,11 +125,22 @@ class JmApi(private val sessionStore: SessionStore) {
             )
         )
         val content = data.optJSONArray("content") ?: JSONArray()
-        return (0 until content.length()).mapNotNull { index ->
-            val item = content.optJSONObject(index) ?: return@mapNotNull null
-            val id = item.optString("id")
-            if (id.isBlank()) return@mapNotNull null
-            ComicResult(id, item.optString("name", "JM$id"), item.optString("author"))
+        return parseComicList(content)
+    }
+
+    suspend fun browse(): List<BrowseSection> {
+        val sections = apiGetArray(
+            "promote/",
+            listOf("page" to "0", "lang" to "CN")
+        )
+        return (0 until sections.length()).mapNotNull { index ->
+            val section = sections.optJSONObject(index) ?: return@mapNotNull null
+            val comics = parseComicList(section.optJSONArray("content") ?: JSONArray())
+            if (comics.isEmpty()) return@mapNotNull null
+            BrowseSection(
+                title = section.optString("title").ifBlank { "推荐" },
+                comics = comics
+            )
         }
     }
 
@@ -239,6 +256,21 @@ class JmApi(private val sessionStore: SessionStore) {
         return parseEnvelope(body, timestamp)
     }
 
+    private suspend fun apiGetArray(path: String, query: List<Pair<String, String>>): JSONArray {
+        val (timestamp, body) = execute { ts ->
+            Request.Builder()
+                .url(buildUrl(path, query))
+                .headers(apiHeaders(ts, "18comicAPP", includeVersion = true))
+                .build()
+        }
+        val decoded = parseEnvelopeData(body, timestamp)
+        return try {
+            JSONArray(decoded)
+        } catch (error: Exception) {
+            throw IOException("服务器响应内容不是有效 JSON 数组", error)
+        }
+    }
+
     private suspend fun rawContentGet(
         path: String,
         query: List<Pair<String, String>>
@@ -349,6 +381,15 @@ class JmApi(private val sessionStore: SessionStore) {
     }
 
     private fun parseEnvelope(body: String, timestamp: Long): JSONObject {
+        val decoded = parseEnvelopeData(body, timestamp)
+        return try {
+            JSONObject(decoded)
+        } catch (error: Exception) {
+            throw IOException("服务器响应内容不是有效 JSON", error)
+        }
+    }
+
+    private fun parseEnvelopeData(body: String, timestamp: Long): String {
         val envelope = try {
             JSONObject(body)
         } catch (error: Exception) {
@@ -363,19 +404,34 @@ class JmApi(private val sessionStore: SessionStore) {
             )
         }
         val data = envelope.opt("data")
-        if (data is JSONObject) return data
+        if (data is JSONObject || data is JSONArray) return data.toString()
         if (data !is String || data.isBlank()) throw IOException("服务器响应缺少 data")
-        val decoded = try {
-            if (data.trimStart().startsWith("{")) data else decryptResponse(data, timestamp)
+        return try {
+            if (data.trimStart().startsWith("{") || data.trimStart().startsWith("[")) {
+                data
+            } else {
+                decryptResponse(data, timestamp)
+            }
         } catch (error: Exception) {
             throw IOException("解密服务器响应失败", error)
         }
-        return try {
-            JSONObject(decoded)
-        } catch (error: Exception) {
-            throw IOException("服务器响应内容不是有效 JSON", error)
-        }
     }
+
+    private fun parseComicList(content: JSONArray): List<ComicResult> =
+        (0 until content.length()).mapNotNull { index ->
+            val item = content.optJSONObject(index) ?: return@mapNotNull null
+            val id = item.optString("id")
+            if (id.isBlank()) return@mapNotNull null
+            ComicResult(
+                id = id,
+                title = item.optString("name", "JM$id"),
+                author = item.optString("author"),
+                coverUrl = imageBase.newBuilder()
+                    .addPathSegments("media/albums/${id}_3x4.jpg")
+                    .build()
+                    .toString()
+            )
+        }
 
     private fun decryptResponse(data: String, timestamp: Long): String {
         val encrypted = Base64.decode(data, Base64.DEFAULT)
