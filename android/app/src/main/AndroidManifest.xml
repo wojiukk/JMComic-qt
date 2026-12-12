@@ -5,6 +5,7 @@
     <application
         android:allowBackup="false"
         android:label="JMComic Android"
+        android:usesCleartextTraffic="false"
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
         <activity
